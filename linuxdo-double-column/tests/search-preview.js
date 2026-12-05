@@ -51,6 +51,11 @@
     if (!discourseModules[name]) throw new Error(`Could not find module \`${name}\``);
     return discourseModules[name];
   };
+  // 正文里的话题链接：话题 100 第 11 楼链到话题 910，910 首帖链到话题 920 第 5 楼和本话题第 5 楼。
+  const innerLinks = {
+    '100:11':'<a class="inner-topic" href="/t/search-demo/910">另一个话题</a>',
+    '910:1':'<a class="inner-topic" href="/t/search-demo/920/5">第三个话题</a> <a class="inner-floor" href="/t/search-demo/910/5">本话题第 5 楼</a>',
+  };
   function postsFor(id) {
     return Array.from({ length:60 }, (_, i) => ({
       id:Number(id) * 1000 + i + 1, post_number:i < 2 ? i + 1 : i + 2,
@@ -65,7 +70,8 @@
         { id:1, cooked:'<p>前排支持</p>', user:{ username:'boost_user', name:'Boost 用户', avatar_template:'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="48" height="48"%3E%3Crect width="48" height="48" fill="%23f4c7a1"/%3E%3C/svg%3E' } },
         { id:2, cooked:'<p>已注销用户的 Boost</p>', user:null },
       ] : [],
-      cooked:`<p>这是话题 ${id} 的第 ${i < 2 ? i + 1 : i + 2} 楼。</p><p>搜索结果点击后在右侧显示对应内容，左侧保留搜索条件和结果。</p>`,
+      cooked:`<p>这是话题 ${id} 的第 ${i < 2 ? i + 1 : i + 2} 楼。</p><p>搜索结果点击后在右侧显示对应内容，左侧保留搜索条件和结果。</p>`
+        + (innerLinks[`${id}:${i < 2 ? i + 1 : i + 2}`] ? `<p>${innerLinks[`${id}:${i < 2 ? i + 1 : i + 2}`]}</p>` : ''),
     }));
   }
   window.fetch = async (input, options = {}) => {
@@ -341,6 +347,58 @@
       click('#legacy-title'); await loaded(300); click('#first-result'); await loaded(100);
       assert(!topicCategoryRow().hidden, '话题 100 应显示分类');
       await close(); assert(topicCategoryRow().hidden && !topicCategoryRow().childElementCount, '关闭后残留分类信息');
+    });
+    const backButton = () => state.panel.querySelector('.ld-preview-toolbar > .ld-preview-topic-back');
+    const offsetOf = number => article(number).getBoundingClientRect().top - state.scroll.getBoundingClientRect().top;
+    async function scrollPostTo(number, offset) { state.scroll.scrollTop += offsetOf(number) - offset; await settle(); }
+    await test('预览内点击其他话题后标题左侧显示 ←，返回原楼层并还原滚动位置', async () => {
+      await close(); state.viewMode = 'original'; click('#first-result'); await loaded(100);
+      const button = backButton();
+      assert(button?.hidden && getComputedStyle(button).display === 'none', '从搜索结果打开时不应显示返回按钮');
+      await scrollPostTo(11, -37); const offset = offsetOf(11), length = history.length;
+      article(11).querySelector('a.inner-topic').click(); await loaded(910);
+      assert(!button.hidden && getComputedStyle(button).display !== 'none', '没有显示返回按钮');
+      assert(button.nextElementSibling === state.title.closest('.ld-preview-title-block'), '返回按钮不在标题左侧');
+      assert(button.title === '返回上一篇：搜索预览 · 话题 100' && button.getAttribute('aria-label') === '返回上一篇', `返回提示错误：${button.title}`);
+      assert(history.length === length && history.state.ldPreviewUrl.includes('/910'), '切换话题堆积历史记录');
+      button.click(); await loaded(100);
+      await until(() => Boolean(article(11)) && Math.abs(offsetOf(11) - offset) < 2);
+      assert(button.hidden && state.topicBackStack.length === 0, '回到第一篇后仍显示返回按钮');
+      assert(state.currentUrl === `${location.origin}/t/search-demo/100/11?u=test`, `返回地址错误：${state.currentUrl}`);
+    });
+    await test('多级返回逐级回到来源话题，同话题楼层链接不增加返回记录', async () => {
+      article(11).querySelector('a.inner-topic').click(); await loaded(910);
+      article(1).querySelector('a.inner-floor').click(); await until(() => state.currentPostNumber === 5);
+      assert(state.topicBackStack.length === 1 && backButton().title.endsWith('话题 100'), '同话题跳转改变了返回记录');
+      const offset = offsetOf(5);
+      article(1).querySelector('a.inner-topic').click(); await loaded(920); await until(() => state.currentPostNumber === 5);
+      assert(backButton().title === '返回上一篇：搜索预览 · 话题 910', `第二级返回提示错误：${backButton().title}`);
+      backButton().click(); await loaded(910);
+      await until(() => Boolean(article(5)) && Math.abs(offsetOf(5) - offset) < 2);
+      assert(backButton().title.endsWith('话题 100') && !backButton().hidden, '返回一级后提示错误');
+      backButton().click(); await loaded(100); await until(() => Boolean(article(11)));
+      assert(backButton().hidden && state.topicBackStack.length === 0, '返回到底后仍有返回记录');
+    });
+    await test('从列表打开其他话题或关闭面板时清空返回记录', async () => {
+      article(11).querySelector('a.inner-topic').click(); await loaded(910);
+      assert(!backButton().hidden, '没有显示返回按钮');
+      click('#legacy-title'); await loaded(300);
+      assert(backButton().hidden && state.topicBackStack.length === 0, '从列表打开后仍可返回');
+      click('#first-result'); await loaded(100);
+      article(11).querySelector('a.inner-topic').click(); await loaded(910);
+      await close(); click('#first-result'); await loaded(100);
+      assert(backButton().hidden && state.topicBackStack.length === 0, '关闭面板后仍可返回');
+    });
+    await test('树状视图同样返回原楼层，目标话题加载失败时仍可返回', async () => {
+      await setViewMode('tree', { persist:false }); await until(() => Boolean(article(11))); await settle();
+      await scrollPostTo(11, 30); const offset = offsetOf(11);
+      const link = article(11).querySelector('a.inner-topic'); failTopic = '930'; link.setAttribute('href', '/t/search-demo/930');
+      link.click(); await until(() => state.topicLoadFailed); failTopic = '';
+      assert(!backButton().hidden && backButton().title.endsWith('话题 100'), '加载失败时没有返回按钮');
+      backButton().click(); await loaded(100);
+      await until(() => Boolean(article(11)) && Math.abs(offsetOf(11) - offset) < 2);
+      assert(backButton().hidden, '返回后仍显示返回按钮');
+      await setViewMode('original', { persist:false });
     });
     await test('双栏收窄后长搜索标题无横向溢出，关闭恢复布局', async () => {
       await close(); state.viewMode = 'original'; click('#first-result'); await loaded(100); await settle();

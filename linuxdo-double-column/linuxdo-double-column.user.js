@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Linux.do 双栏阅读预览
 // @namespace    https://linux.do/
-// @version      0.21.3
+// @version      0.22.0
 // @description  在 Linux.do 话题列表、搜索结果和通知中用右侧面板预览帖子（支持原始楼层与树状评论双视图、热门排序、回复/点赞/话题与楼层收藏/投票/时间线及阅读时长上报）
 // @match        https://linux.do/*
 // @homepageURL  https://github.com/ppanphper/tampermonkey-scripts
@@ -133,6 +133,9 @@
     topicMeta: null,
     topicBookmarkButton: null,
     topicBookmarkMenu: null,
+    topicBackButton: null,
+    topicBackStack: [],
+    topicBackRestore: null,
     startIdx: 0,
     endIdx: -1,
     currentIdx: 0,
@@ -591,6 +594,15 @@
       #${PANEL_ID} .ld-preview-action:focus-visible {
         background: var(--primary-low, #e9e9e9);
         outline: none;
+      }
+
+      /* 箭头与无按钮时的标题起点对齐 */
+      #${PANEL_ID} .ld-preview-topic-back {
+        margin-left: -6px;
+      }
+
+      #${PANEL_ID} .ld-preview-topic-back[hidden] {
+        display: none;
       }
 
       #${PANEL_ID} .ld-preview-content {
@@ -2472,6 +2484,9 @@
     timelineFoot.append(timelineReplyButton, notifButton);
     timeline.append(timelineStart, timelineTrack, timelineLabel, timelineLast, timelineFoot, notifMenu);
 
+    const topicBackButton = createButton('←', '返回上一篇', goBackTopic);
+    topicBackButton.classList.add('ld-preview-topic-back');
+    topicBackButton.hidden = true;
     const topicBookmarkButton = createButton('☆', '收藏话题（书签）', toggleTopicBookmark);
     topicBookmarkButton.classList.add('ld-preview-bookmark');
     const topicBookmarkMenu = createBookmarkFolderMenu();
@@ -2608,7 +2623,7 @@
     composerActions.append(composerCancel, composerSend);
     composer.append(composerTarget, composerTools, composerInput, composerFileInput, composerPreview, composerError, composerActions);
 
-    toolbar.append(titleBlock, topicBookmarkWrap, copyTopicButton, replyButton, treeButton, originalButton, refreshButton, fullscreenButton, closeButton);
+    toolbar.append(topicBackButton, titleBlock, topicBookmarkWrap, copyTopicButton, replyButton, treeButton, originalButton, refreshButton, fullscreenButton, closeButton);
     scroll.append(topSentinel, list, sentinel, replyBar);
     content.append(scroll, timeline, status, toast);
     panel.append(resizer, toolbar, viewBar, treeFocusBar, content, composer);
@@ -2632,6 +2647,7 @@
     state.topicCategory = topicCategory;
     state.topicBookmarkButton = topicBookmarkButton;
     state.topicBookmarkMenu = topicBookmarkMenu;
+    state.topicBackButton = topicBackButton;
     state.status = status;
     state.toast = toast;
     state.viewBar = viewBar;
@@ -2813,6 +2829,56 @@
   function reloadCurrentTopic() {
     if (!state.currentTopicId || state.panel?.classList.contains('is-loading')) return;
     loadTopic(state.currentTopicId, state.currentUrl, true);
+  }
+
+  // 预览内点击其他话题的链接前记下来源：链接所在楼层及其相对滚动区顶部的偏移，返回时按楼层号定位后还原偏移。
+  // 当前话题加载中或加载失败时，列表里仍是上一个话题的楼层，只记话题地址。
+  function topicBackEntry(anchor) {
+    const rendered = !state.topicLoadFailed && !state.panel.classList.contains('is-loading');
+    const viewTop = state.scroll.getBoundingClientRect().top;
+    let article = rendered ? anchor?.closest('article.ld-preview-post') : null;
+    if (rendered && !article?.dataset.postNumber) {
+      article = [...state.list.querySelectorAll('article.ld-preview-post')]
+        .find((item) => item.dataset.postNumber && item.getBoundingClientRect().bottom > viewTop);
+    }
+    const postNumber = Number(article?.dataset.postNumber) || 0;
+    const url = new URL(state.currentUrl);
+    if (postNumber) url.pathname = url.pathname.replace(/^(\/t\/[^/]+\/\d+)(?:\/\d+)?$/, `$1/${postNumber}`);
+    return {
+      url: url.href,
+      title: rendered ? state.title.textContent : '',
+      postNumber,
+      offset: postNumber ? article.getBoundingClientRect().top - viewTop : 0,
+    };
+  }
+
+  function updateTopicBackButton() {
+    const button = state.topicBackButton;
+    if (!button) return;
+    const entry = state.topicBackStack.at(-1);
+    button.hidden = !entry;
+    button.title = entry?.title ? `返回上一篇：${entry.title}` : '返回上一篇';
+  }
+
+  function clearTopicBack() {
+    state.topicBackStack = [];
+    state.topicBackRestore = null;
+    updateTopicBackButton();
+  }
+
+  function goBackTopic() {
+    const entry = state.topicBackStack.pop();
+    updateTopicBackButton();
+    if (!entry) return;
+    state.topicBackRestore = entry;
+    openPanel(entry.url, { keepTopicBack: true });
+  }
+
+  function restoreTopicBackOffset(entry) {
+    if (!state.open || state.currentUrl !== entry.url) return;
+    const article = state.list.querySelector(`article.ld-preview-post[data-post-number="${entry.postNumber}"]`);
+    if (!article) return;
+    state.scroll.scrollTop += article.getBoundingClientRect().top - state.scroll.getBoundingClientRect().top - entry.offset;
   }
 
   function showToast(message) {
@@ -5290,9 +5356,12 @@
       // 补载楼层期间再次点击同话题时，完成当前请求后继续定位最新结果。
       if (state.open && state.currentTopicId === topicId && state.currentUrl !== url) {
         jumpToLinkedPost(state.currentUrl);
+        return false;
       }
+      return true;
     } catch {
       if (token === state.loadToken && url === state.currentUrl) showToast('原楼层暂不可用，请稍后重试');
+      return false;
     }
   }
 
@@ -5592,10 +5661,14 @@
       setStatus('');
       // 同一话题加载期间可能点击另一个搜索结果，使用最后一次点击的楼层。
       const targetUrl = state.currentUrl;
+      const backRestore = state.topicBackRestore?.url === targetUrl ? state.topicBackRestore : null;
+      state.topicBackRestore = null;
       renderTopic(data, targetUrl);
       const floor = floorFromUrl(targetUrl);
       if (floor >= 1) {
-        jumpToLinkedPost(targetUrl);
+        jumpToLinkedPost(targetUrl).then((reached) => {
+          if (reached && backRestore) restoreTopicBackOffset(backRestore);
+        });
       } else if (state.viewMode === 'tree') {
         // 树状视图按分支或热度排列，不自动套用原始时间线的续读位置。
       } else {
@@ -6025,6 +6098,8 @@
       return;
     }
 
+    // 只有预览内的链接和 ← 保留返回记录；从列表、搜索、通知或浏览器历史切换话题时重新开始。
+    if (!options.keepTopicBack) clearTopicBack();
     flushReadTimings(state.currentTopicId);
     state.currentUrl = normalizedUrl;
     state.currentTopicId = topicId;
@@ -6053,6 +6128,7 @@
     hidePostMenu();
     closeComposer();
     hideNotifMenu();
+    clearTopicBack();
     document.body.classList.remove('ld-double-column-open', 'ld-double-column-fullscreen');
     state.panel.classList.remove('is-loading', 'has-timeline');
     setStatus('');
@@ -6366,8 +6442,15 @@
 
     event.preventDefault();
     const topicUrl = normalizeTopicUrl(link.href);
-    if (topicUrl) openPanel(topicUrl);
-    else window.open(link.href, '_blank', 'noopener,noreferrer');
+    if (!topicUrl) {
+      window.open(link.href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (state.currentTopicId && topicIdFromUrl(topicUrl) !== state.currentTopicId) {
+      state.topicBackStack.push(topicBackEntry(link));
+      updateTopicBackButton();
+    }
+    openPanel(topicUrl, { keepTopicBack: true });
   }
 
   function clearHoverPreload() {
