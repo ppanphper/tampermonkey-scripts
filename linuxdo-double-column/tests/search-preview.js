@@ -348,7 +348,7 @@
       assert(!topicCategoryRow().hidden, '话题 100 应显示分类');
       await close(); assert(topicCategoryRow().hidden && !topicCategoryRow().childElementCount, '关闭后残留分类信息');
     });
-    const backButton = () => state.panel.querySelector('.ld-preview-toolbar > .ld-preview-topic-back');
+    const backButton = () => state.panel.querySelector('.ld-preview-toolbar > .ld-preview-title-block > .ld-preview-topic-back');
     const offsetOf = number => article(number).getBoundingClientRect().top - state.scroll.getBoundingClientRect().top;
     async function scrollPostTo(number, offset) { state.scroll.scrollTop += offsetOf(number) - offset; await settle(); }
     await test('预览内点击其他话题后标题左侧显示 ←，返回原楼层并还原滚动位置', async () => {
@@ -358,7 +358,7 @@
       await scrollPostTo(11, -37); const offset = offsetOf(11), length = history.length;
       article(11).querySelector('a.inner-topic').click(); await loaded(910);
       assert(!button.hidden && getComputedStyle(button).display !== 'none', '没有显示返回按钮');
-      assert(button.nextElementSibling === state.title.closest('.ld-preview-title-block'), '返回按钮不在标题左侧');
+      assert(button.parentElement === state.title.parentElement && button.nextElementSibling === state.title, '返回按钮不在标题左侧');
       assert(button.title === '返回上一篇：搜索预览 · 话题 100' && button.getAttribute('aria-label') === '返回上一篇', `返回提示错误：${button.title}`);
       assert(history.length === length && history.state.ldPreviewUrl.includes('/910'), '切换话题堆积历史记录');
       button.click(); await loaded(100);
@@ -399,6 +399,23 @@
       await until(() => Boolean(article(11)) && Math.abs(offsetOf(11) - offset) < 2);
       assert(backButton().hidden, '返回后仍显示返回按钮');
       await setViewMode('original', { persist:false });
+    });
+    await test('← 与标题同行且不撑高标题行，分类和标签与标题文字左对齐', async () => {
+      click('#first-result'); await until(() => state.currentPostNumber === 1); await settle();
+      const titleLeft = state.title.getBoundingClientRect().left;
+      article(11).querySelector('a.inner-topic').click(); await loaded(910);
+      const link = article(1).querySelector('a.inner-topic'); link.setAttribute('href', '/t/search-demo/100');
+      link.click(); await loaded(100);
+      const button = backButton().getBoundingClientRect(), title = state.title.getBoundingClientRect();
+      const row = topicCategoryRow().getBoundingClientRect(), center = rect => rect.top + rect.height / 2;
+      assert(!topicCategoryRow().hidden && !backButton().hidden, '需要同时显示返回按钮和分类信息行');
+      // 分类列让出按钮宽度后标签可能折行，这里只要求按钮本身不增加标题行高度。
+      const firstRow = parseFloat(getComputedStyle(state.title.parentElement).gridTemplateRows);
+      assert(Math.abs(firstRow - title.height) < 0.5, `返回按钮撑高了标题行：${firstRow} / ${title.height}`);
+      assert(Math.abs(center(button) - center(title)) < 1.5, `返回按钮没有与标题同行：${center(button)} / ${center(title)}`);
+      assert(button.right <= title.left && Math.abs(row.left - title.left) < 1, `分类信息行没有与标题文字对齐：${row.left} / ${title.left}`);
+      assert(Math.abs(button.left + 6 - titleLeft) < 1, `返回按钮起点偏离原标题起点：${button.left} / ${titleLeft}`);
+      await close();
     });
     await test('双栏收窄后长搜索标题无横向溢出，关闭恢复布局', async () => {
       await close(); state.viewMode = 'original'; click('#first-result'); await loaded(100); await settle();

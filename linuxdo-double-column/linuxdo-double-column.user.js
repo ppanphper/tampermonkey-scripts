@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Linux.do 双栏阅读预览
 // @namespace    https://linux.do/
-// @version      0.22.0
+// @version      0.22.1
 // @description  在 Linux.do 话题列表、搜索结果和通知中用右侧面板预览帖子（支持原始楼层与树状评论双视图、热门排序、回复/点赞/话题与楼层收藏/投票/时间线及阅读时长上报）
 // @match        https://linux.do/*
 // @homepageURL  https://github.com/ppanphper/tampermonkey-scripts
@@ -537,7 +537,11 @@
         padding-right: 18px;
       }
 
+      /* ← 在第一列，与标题同行；分类与标签在第二列，与标题文字左对齐 */
       #${PANEL_ID} .ld-preview-title-block {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
         min-width: 0;
         flex: 1;
         padding: 6px 0;
@@ -545,6 +549,7 @@
 
       /* 分类徽章与标签的外观由站点 CSS 按原生类名生效 */
       #${PANEL_ID} .ld-preview-topic-category {
+        grid-column: 2;
         margin-top: 4px;
         font-size: 14px;
       }
@@ -554,6 +559,8 @@
       }
 
       #${PANEL_ID} .ld-preview-heading {
+        grid-row: 1;
+        grid-column: 2;
         overflow: hidden;
         font-size: 14px;
         font-weight: 600;
@@ -596,9 +603,11 @@
         outline: none;
       }
 
-      /* 箭头与无按钮时的标题起点对齐 */
+      /* 上下负边距抵消标题块内边距，不撑高标题行；左边距让箭头与无按钮时的标题起点对齐 */
       #${PANEL_ID} .ld-preview-topic-back {
-        margin-left: -6px;
+        grid-row: 1;
+        grid-column: 1;
+        margin: -6px 4px -6px -6px;
       }
 
       #${PANEL_ID} .ld-preview-topic-back[hidden] {
@@ -2333,9 +2342,13 @@
     topicCategory.className = 'ld-preview-topic-category topic-category';
     topicCategory.hidden = true;
 
+    const topicBackButton = createButton('←', '返回上一篇', goBackTopic);
+    topicBackButton.classList.add('ld-preview-topic-back');
+    topicBackButton.hidden = true;
+
     const titleBlock = document.createElement('div');
     titleBlock.className = 'ld-preview-title-block';
-    titleBlock.append(heading, topicCategory);
+    titleBlock.append(topicBackButton, heading, topicCategory);
 
     const content = document.createElement('div');
     content.className = 'ld-preview-content';
@@ -2484,9 +2497,6 @@
     timelineFoot.append(timelineReplyButton, notifButton);
     timeline.append(timelineStart, timelineTrack, timelineLabel, timelineLast, timelineFoot, notifMenu);
 
-    const topicBackButton = createButton('←', '返回上一篇', goBackTopic);
-    topicBackButton.classList.add('ld-preview-topic-back');
-    topicBackButton.hidden = true;
     const topicBookmarkButton = createButton('☆', '收藏话题（书签）', toggleTopicBookmark);
     topicBookmarkButton.classList.add('ld-preview-bookmark');
     const topicBookmarkMenu = createBookmarkFolderMenu();
@@ -2623,7 +2633,7 @@
     composerActions.append(composerCancel, composerSend);
     composer.append(composerTarget, composerTools, composerInput, composerFileInput, composerPreview, composerError, composerActions);
 
-    toolbar.append(topicBackButton, titleBlock, topicBookmarkWrap, copyTopicButton, replyButton, treeButton, originalButton, refreshButton, fullscreenButton, closeButton);
+    toolbar.append(titleBlock, topicBookmarkWrap, copyTopicButton, replyButton, treeButton, originalButton, refreshButton, fullscreenButton, closeButton);
     scroll.append(topSentinel, list, sentinel, replyBar);
     content.append(scroll, timeline, status, toast);
     panel.append(resizer, toolbar, viewBar, treeFocusBar, content, composer);
