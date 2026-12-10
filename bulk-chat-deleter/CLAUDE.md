@@ -1,6 +1,6 @@
 # bulk-chat-deleter.user.js
 
-Adds a "Batch Delete" toolbar to the sidebars of chatgpt.com, claude.ai, gemini.google.com (chats and Notebooks), chat.deepseek.com and grok.com. Based on KiraKiraAyu's Greasy Fork script 588305, version 1.3.0 (MIT). To pick up upstream fixes, download `https://update.greasyfork.org/scripts/588305/ChatGPTClaudeGemini%20Bulk%20Chat%20Deleter.user.js` and compare it with the commit that imported 1.3.0 unmodified (`5cfa6eb`, at the old root path `bulk-chat-deleter.user.js`). Console output is prefixed with `[BCD]`.
+Adds a "Batch Delete" toolbar to the sidebars of chatgpt.com, claude.ai, gemini.google.com (chats and Notebooks), chat.deepseek.com, grok.com and Google search AI Mode (`www.google.com/search?udm=50`). Based on KiraKiraAyu's Greasy Fork script 588305, version 1.3.0 (MIT). To pick up upstream fixes, download `https://update.greasyfork.org/scripts/588305/ChatGPTClaudeGemini%20Bulk%20Chat%20Deleter.user.js` and compare it with the commit that imported 1.3.0 unmodified (`5cfa6eb`, at the old root path `bulk-chat-deleter.user.js`). Console output is prefixed with `[BCD]`.
 
 Everything lives inside one async IIFE. The flow is: hostname → `PLATFORM` → `CONFIGS[PLATFORM]` (`cfg`) → start the body `MutationObserver` → wait for a visible sidebar → inject toolbar. The observer keeps the toolbar and checkboxes alive across SPA re-renders, and also injects the toolbar later when the sidebar was collapsed at load and `waitForSidebar` gave up.
 
@@ -12,16 +12,17 @@ Adding a site or fixing a DOM change means editing `PLATFORM` detection, `@match
 |---|---|
 | `sidebar` | Ordered; first selector with a visible (non-zero size) match wins (`findVisibleSidebar`). With `waitForHydration`, only nodes React has already hydrated count |
 | `itemLink`, `menuTrigger` | Ordered fallback via `trySelector`; first match inside the item wins. `findItemLink` also accepts the item itself (DeepSeek rows are the `<a>`) |
-| `getItemId` | Optional; identifies rows that have no href (Grok uses `getReactKeyId`). Rows it cannot identify get no checkbox |
+| `getItemId` | Optional; identifies rows that have no href (Grok uses `getReactKeyId`, Google reads `data-thread-id`). Rows it cannot identify get no checkbox |
 | `item` | Joined with `", "` into one `querySelectorAll`, so every selector contributes (union) |
 | `deleteMenuItem`, `confirmButton` | Union of `selectors`, then filtered by `textMatch` against text **and** attributes (`aria-label`, `data-testid`, `data-test-id`, `value`, `leadingicon`, ...). Without `textMatch`, the first candidate is accepted, so the selectors alone must be unambiguous |
 
-UI language varies per account, so prefer language-independent matches: attributes such as `data-testid`, styling classes that mark the destructive action (ChatGPT's `text-danger` menu item, DeepSeek's `ds-*--error`), icons (Grok's `use[href*="-archive"]`), `type="submit"`, or DOM position. `confirmButton.strategy` adds position strategies tried before the selectors: `last-dialog-button` (last enabled `<button>` in the topmost visible dialog; Claude and Gemini chats), `first-dialog-button` (Grok, whose Cancel is last) and `dialog-confirm-button` (`confirm-button` test id; Gemini Notebooks). They only see real `<button>` elements; DeepSeek's dialog buttons are `div[role=button]`, so it uses plain selectors.
+UI language varies per account, so prefer language-independent matches: attributes such as `data-testid`, styling classes that mark the destructive action (ChatGPT's `text-danger` menu item, DeepSeek's `ds-*--error`), icons (Grok's `use[href*="-archive"]`, Google's trash icon path), `type="submit"`, or DOM position. `confirmButton.strategy` adds position strategies tried before the selectors: `last-dialog-button` (last enabled `<button>` in the topmost visible dialog; Claude, Gemini chats and Google), `first-dialog-button` (Grok, whose Cancel is last) and `dialog-confirm-button` (`confirm-button` test id; Gemini Notebooks). They only see real `<button>` elements; DeepSeek's dialog buttons are `div[role=button]`, so it uses plain selectors.
 
 Site-specific facts that are easy to break:
 
 - ChatGPT renders a 52 px app rail (`nav.group/sidebar-rail`) before the history nav; the rail must never be chosen as the sidebar. The history nav (`aria-label="Home"`) is server-rendered and visible about a second before React hydrates it; inserting the toolbar in that window freezes the tab for good. `waitForHydration` makes `findVisibleSidebar` skip candidates without a `__reactFiber$` expando. Its delete dialog has a pre-checked "also delete files" checkbox that the script leaves alone.
 - Grok rows are `<button>`s with no href, and the conversation id exists only as the React `key` of an ancestor, read through the `__reactFiber$` expando. This requires Tampermonkey's default `@sandbox raw` (page MAIN_WORLD). Grok's UI only offers archive, which is a soft delete (`DELETE /rest/app-chat/conversations/soft/{id}`, restorable for 30 days); the "已归档" status filter lists them.
+- Google AI Mode: every class name is obfuscated; the hooks are the list's `data-xid="threads-list-root"`, each row's `button[data-thread-id]` and the row's only `button[role="button"]` (More options). The menu is created on open and has no test ids, so Delete is matched by the start of its trash icon's `path[d]`; if Google redraws that icon, deletion fails safely with `Delete menu item not found`. Switching search tabs reloads the page, so `PLATFORM` requires `udm=50` and the script exits on regular searches. Deletion is permanent and the row leaves the DOM within about 200 ms.
 
 Toolbar placement: `toolbarInsertBefore` (waits for that anchor) → otherwise, if `toolbarPrepend` is false, insert before the first `item` → otherwise prepend to the sidebar, or to its first descendant that stacks vertically and spans most of its width → otherwise a fixed toolbar floats over the sidebar's bottom-left corner. Every step only accepts a parent that `stacksVertically` (block or column flex, looking through `display: contents`); a flex row or grid would squeeze the sidebar, as Gemini's `bard-sidenav` did. A floating toolbar or a `No vertical container` warning means the selectors are stale. `toolbarColor` overrides the inherited text color (DeepSeek's `body` color is purple). `toolbarAnchor` is declared in configs but unused.
 
@@ -44,7 +45,7 @@ Timing knobs: `stepDelay` (between UI steps), `deletionDelay` (after each confir
 5. Poll for a confirm button that is visible **and** enabled. Claude briefly disables it after the dialog opens.
 6. For notebooks only, wait until the card leaves the DOM; otherwise the deletion is treated as failed.
 
-On failure, an `Escape` keydown is dispatched to close menus and the loop continues; DeepSeek's dropdown ignores it and only closes on an outside click. `abortRequested` is checked between items.
+On failure, an `Escape` keydown is dispatched at the focused element (Google's menu ignores one dispatched at `document`) to close menus and the loop continues; DeepSeek's dropdown ignores it and only closes on an outside click. `abortRequested` is checked between items.
 
 ## UI constraints
 

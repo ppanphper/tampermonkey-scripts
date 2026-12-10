@@ -1,14 +1,15 @@
 // ==UserScript==
 // @name         ChatGPT/Claude/Gemini Bulk Chat Deleter
 // @namespace    https://github.com/BulkChatDeleter
-// @version      1.4.5
-// @description  Batch delete ChatGPT, Claude, DeepSeek and Grok conversations, plus Gemini chats and Notebooks from the Gemini page.
+// @version      1.5.0
+// @description  Batch delete ChatGPT, Claude, DeepSeek, Grok and Google AI Mode conversations, plus Gemini chats and Notebooks from the Gemini page.
 // @author       KiraKiraAyu（原作者）/ ppanphper 修改
 // @match        https://chatgpt.com/*
 // @match        https://gemini.google.com/*
 // @match        https://claude.ai/*
 // @match        https://chat.deepseek.com/*
 // @match        https://grok.com/*
+// @match        https://www.google.com/search*
 // @grant        none
 // @run-at       document-idle
 // @license      MIT
@@ -27,6 +28,13 @@
     if (h === "claude.ai") return "claude";
     if (h === "chat.deepseek.com") return "deepseek";
     if (h === "grok.com") return "grok";
+    // Switching between Google search tabs reloads the page, so only AI Mode
+    // (udm=50) pages run the script.
+    if (
+      h === "www.google.com" &&
+      new URLSearchParams(location.search).get("udm") === "50"
+    )
+      return "google";
     return null;
   })();
 
@@ -252,6 +260,37 @@
         selectors: [],
       },
       toolbarInsertBefore: '[data-reorder-item="recent"]',
+      toolbarAnchor: [],
+      stepDelay: 300,
+      deletionDelay: 800,
+    },
+
+    google: {
+      // Google search AI Mode history. Class names are obfuscated; the list's
+      // data-xid and each row's data-thread-id are the stable hooks.
+      sidebar: ['[role="navigation"]:has([data-xid="threads-list-root"])'],
+      item: [
+        '[data-xid="threads-list-root"] [role="listitem"]:has(button[data-thread-id])',
+      ],
+      itemLink: [],
+      getItemId: (el) =>
+        el.querySelector("button[data-thread-id]")?.dataset.threadId,
+      // The row's own button has no role attribute; "More options" is the
+      // only role=button in the row.
+      menuTrigger: ['button[role="button"]'],
+      // The menu has no test ids and is created when it opens. Match Delete by
+      // its trash icon so any UI language works.
+      deleteMenuItem: {
+        selectors: [
+          '[role="menuitem"]:has(path[d^="M393.69-100q-33.31,0-52.46"])',
+        ],
+      },
+      // The dialog's buttons are Cancel, then Delete.
+      confirmButton: {
+        strategy: "last-dialog-button",
+        selectors: [],
+      },
+      toolbarInsertBefore: '[data-xid="threads-list-root"]',
       toolbarAnchor: [],
       stepDelay: 300,
       deletionDelay: 800,
@@ -1280,7 +1319,8 @@
       } catch (err) {
         console.warn("[BCD] Failed:", err.message);
         failed.push(identity.type === "href" ? identity.value : identity.title);
-        document.dispatchEvent(
+        // Google's menu only closes on an Escape that reaches its focused item.
+        (document.activeElement || document).dispatchEvent(
           new KeyboardEvent("keydown", {
             key: "Escape",
             code: "Escape",
